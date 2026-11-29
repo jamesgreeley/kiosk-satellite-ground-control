@@ -218,7 +218,15 @@ It has not been tested on a Radeon card yet.
 
 #### Run natively for Core ML
 
-Use an M-series Mac and a native arm64 Python 3.12 installation. From Terminal, clone the Apple Silicon branch of this fork and install from the repository root.
+**Install the menu bar app (Apple Silicon, macOS 14 or later).** Build the DMG locally using the command below, or get it from **Actions → Apple Silicon DMG** in a repository that publishes installer artifacts. For an Actions build, select the commit you want, download its **Ground-Control-Apple-Silicon** artifact while signed in to GitHub, and unzip it. Open the DMG, drag **Ground Control** to **Applications**, then launch it. Python, the service, the web interface and the models are included. These development builds are ad-hoc signed and lack Apple notarization. If macOS blocks a build you trust, use **System Settings → Privacy & Security → Open Anyway** after attempting to open it.
+
+The menu bar icon shows a checkmark when the local service answers on port 10900. Click it and choose **Home Assistant Address…** to set your server URL, then **Stop Service** and **Start Service** to apply it. Choose **Open Ground Control** to sign in. If another local installation is already running, the menu shows **Running (external service)** and leaves that process under its existing manager. Quitting the app stops a service it started. To start it at sign-in, add **Ground Control** to your Login Items in System Settings.
+
+The app keeps its data and service log in `~/Library/Application Support/Ground Control`. An existing native installation using that directory shares the same data. Quit the old service before switching. For updates, quit the app and replace it in Applications with the new build.
+
+**Build the DMG yourself.** From the repository root on Apple Silicon, with Xcode Command Line Tools and `uv` installed, run `macos/build-dmg.sh`, then `macos/test-dmg.sh dist/*.dmg`. The build needs internet access. GitHub Actions runs both steps on pushes to the Apple Silicon branch and main, on version tags, and on manual builds. Private repositories retain the tested DMG as an Actions artifact. On a public fork, builds run the same tests. A maintainer with permission to distribute the bundled software and models can enable downloads by setting the repository Actions variable `PUBLISH_MACOS_DMG` to `true`.
+
+**Install from source for benchmarks and optional speaker tuning.** Use an M-series Mac and a native arm64 Python 3.12 installation. From Terminal, clone the Apple Silicon branch of this fork and install from the repository root.
 
 ```bash
 git clone --branch codex/apple-coreml-ane https://github.com/jamesgreeley/kiosk-satellite-ground-control.git

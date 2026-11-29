@@ -271,7 +271,7 @@ The app needs Home Assistant OS or a Supervised install. For Isolation on an NVI
 
 ### Mac with Apple Silicon
 
-Run Ground Control directly on an M-series Mac to use Core ML for Vision Match. The optional speaker tuner measures which audio lengths also benefit on your Mac. See [native macOS installation](docs/installation.md#run-natively-for-core-ml) for setup and [Apple Silicon performance](docs/apple-silicon.md) for timings. Docker Desktop and OrbStack run the CPU image.
+Install the native DMG on an M-series Mac to use Core ML for Vision Match. The menu bar icon shows service health and opens the dashboard. The optional speaker tuner measures which audio lengths also benefit on your Mac. See [native macOS installation](docs/installation.md#run-natively-for-core-ml) for setup and [Apple Silicon performance](docs/apple-silicon.md) for timings. Docker Desktop and OrbStack run the CPU image.
 
 ### Standalone Docker Container
 
