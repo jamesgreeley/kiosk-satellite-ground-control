@@ -144,6 +144,8 @@ Isolation needs:
 2. **Use Isolation** is on in Ground Control under **Settings > Voice Match**.
 3. **Enable Trimming** and **Enable Isolation** on in Kiosk Satellite on each kiosk that uses it. Turn it off on a kiosk where the short wait matters more.
 
+Isolation works best on commands of two seconds or more. A command of about a second said over another voice is the hardest case. Some of that voice is often still there in what goes to the assistant.
+
 Isolation answers a voiceprint it doesn't hear with near silence. Now and then it takes the user for absent in a command of about a second. A turn that comes back more than 20 dB quieter than it went in is therefore not used: the turn goes to the assistant as Trimming left it, with other voices still under the user's words. The session's page shows **Isolation not used** under **Steps** when that happens.
 
 ### Another Voice After the First Command

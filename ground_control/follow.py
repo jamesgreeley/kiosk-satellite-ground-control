@@ -51,6 +51,7 @@ import numpy as np
 
 from . import SAMPLE_RATE
 from .engine import QUANTUM, Embedder
+from .isolator import QUANTUM as ISOLATOR_QUANTUM
 from .models import ISOLATOR_MODEL, SpeakerModel
 from .people import People
 from .vad import FRAME, VadModel
@@ -81,6 +82,18 @@ class FollowConfig:
     second after the last one that the end of the turn waits for, it tells
     better what isn't the user: 2 to 2.5 dB more of the TV goes, measured on
     Echo Show 8 sessions."""
+    isolation_fit: str = "cut"
+    """How the audio handed to the Voice Isolator comes to a whole number of
+    half seconds, the lengths it runs at: ``cut`` leaves out the start of the
+    audio before the turn, up to half a second of it, ``back`` takes that
+    much more of it, ``zeros`` hands it over as it is and the isolator fills
+    it up with silence at the end, as it did up to 2026.11.18.
+
+    The model never saw silence added to a command. With it, a short command
+    came back untouched far more often, other voices and all: of 186 real
+    first commands with something to hear in their pauses, 30 came back
+    cleaned with the user's voice kept and 46 untouched. Cut at the start, 70
+    and 13."""
     isolation_floor_db: float = -20.0
     """A turn the Voice Isolator returns quieter than this, against what went
     in, isn't used: the turn goes on as Trimming left it. The model answers a
@@ -1037,7 +1050,7 @@ class Follow:
         if voiceprint is not None:
             t0 = time.perf_counter()
             # The isolator hears everything kept around the turn, up to now.
-            ctx = max(self._base, start - int(self.cfg.isolation_context_s * SR))
+            ctx = self._isolation_from(start, self.cfg.isolation_context_s, self.n)
             look, self._look = self._look, None
             try:
                 if look is not None and look[:2] == (ctx, self.n) and look[2] is voiceprint:
@@ -1073,7 +1086,7 @@ class Follow:
                 # much audio it is given. Before the user's words are given up: once more, on less.
                 # Only for speech that would have started a turn by its checks alone: the rest came
                 # in on the lower line and Isolation's first answer stands.
-                near = max(self._base, start - SR)
+                near = self._isolation_from(start, 1.0, min(self.n, end + SR // 2))
                 try:
                     again = self.isolator.clean(self._audio(near, min(self.n, end + SR // 2)).copy(), voiceprint)
                 except IsolationFailed:
@@ -1134,6 +1147,21 @@ class Follow:
         for i in range(0, len(cleaned), MAX_AUDIO_EVENT):
             self._send(cleaned[i:i + MAX_AUDIO_EVENT], start, events)
         return True
+
+    def _isolation_from(self, start: int, lead_s: float, end: int) -> int:
+        """Where the audio handed to the Voice Isolator begins, for a turn
+        that starts at ``start`` and audio up to ``end``: ``lead_s`` before
+        the turn, moved so the whole is a number of half seconds and no
+        silence has to be added (``isolation_fit``)."""
+        ctx = max(self._base, start - int(lead_s * SR))
+        over = (end - ctx) % ISOLATOR_QUANTUM
+        fit = self.cfg.isolation_fit
+        if not over or fit == "zeros":
+            return ctx
+        if fit == "back" and ctx - (ISOLATOR_QUANTUM - over) >= self._base:
+            return ctx - (ISOLATOR_QUANTUM - over)
+        # Never into the turn itself: then it goes as it is.
+        return ctx + over if ctx + over <= start else ctx
 
     def _turn_score(self, audio: np.ndarray, base: int, a: int, b: int) -> float:
         """A turn scored as a whole against the voice being followed, with the
@@ -1487,7 +1515,7 @@ class Follow:
         if start < self._base:
             return False
         row = self._rows[self._likely]
-        ctx = max(self._base, start - int(self.cfg.isolation_context_s * SR))
+        ctx = self._isolation_from(start, self.cfg.isolation_context_s, self.n)
         t0 = time.perf_counter()
         try:
             around = self.isolator.clean(self._audio(ctx, self.n).copy(), row)

@@ -584,3 +584,35 @@ def test_a_voice_is_turned_away_at_the_end_of_the_first_turn_on_what_isolation_r
     events = [e for c in chunks(long_tv) for e in f.feed(c)] + f.finish()
     assert f.isolator.calls == 0
     assert of(events, "stats")[0]["rejected"] and not [p for p in f.timeline if p.get("isolated")]
+
+
+def test_isolation_gets_whole_half_seconds_with_no_silence_added(household, speakers, voice, vad, embedder):
+    """The isolator runs at lengths of whole half seconds. Audio of another
+    length used to be filled up with silence at its end, and the model then
+    returned short commands untouched far more often. Follow mode now leaves
+    out a little of the audio before the turn so the length fits."""
+    people, _, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    s = (Script().add("quiet", silence(0.37)).add("user", user[2 * SR:int(3.3 * SR)]).add("tv", tv[:int(1.7 * SR)])
+         .add("user", user[6 * SR:int(7.45 * SR)]).add("quiet", silence(1.5)))
+
+    def session(**cfg):
+        iso = Halves()
+        f = Follow(FollowConfig(**cfg), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
+        events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+        return iso, f, events
+
+    iso, f, events = session()
+    assert iso.calls and all(n % (SR // 2) == 0 for n, _ in iso.calls)
+    # Only the audio before a turn is left out: what goes on is the turn, whole.
+    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not e.get("keepalive")])
+    assert np.allclose(sent, np.concatenate([s.audio[a:b] for a, b in f.released]) * 0.5)
+    assert s.released_from("user", f.released) > 2.0
+
+    # As it was: handed over at its own length, for the isolator to fill up.
+    old, f_old, _ = session(isolation_fit="zeros")
+    assert any(n % (SR // 2) for n, _ in old.calls)
+    assert f_old.released == f.released
+    # Taking more of the audio before the turn instead also fits, when there is more.
+    back, _, _ = session(isolation_fit="back")
+    assert all(n >= m for (n, _), (m, _) in zip(back.calls, iso.calls))
