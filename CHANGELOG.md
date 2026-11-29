@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.11.19 - 2026-11-29
 
 ### Fixed
 - **Short commands returned with other voices still in them.** Before Isolation runs, the audio was filled up with silence to a whole half second. With that silence at its end, Isolation returned short commands untouched far more often, other voices included. The audio now starts up to half a second later so its length fits and no silence is added. The command itself is never cut. Of 186 recorded first commands with another voice in their pauses, 70 now come back clean with the user's voice kept and 17 untouched. Before, 36 and 49. Isolation also runs on a little less audio. A command of about a second said over another voice is still the hardest case and often keeps some of that voice. See [Isolation](docs/voice-match.md#isolation).
