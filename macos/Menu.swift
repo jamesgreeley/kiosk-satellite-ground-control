@@ -1,10 +1,12 @@
 import AppKit
+import ServiceManagement
 
-final class Monitor: NSObject, NSApplicationDelegate {
+final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let status = NSMenuItem()
     private let open = NSMenuItem(title: "Open Ground Control", action: #selector(openUI), keyEquivalent: "")
     private let control = NSMenuItem(title: "Start Service", action: #selector(toggle), keyEquivalent: "")
+    private let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
     private let base = URL(string: "http://127.0.0.1:10900")!
     private let data = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Ground Control")
@@ -19,12 +21,14 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
+        menu.delegate = self
         menu.autoenablesItems = false
         status.isEnabled = false
         for entry in [status, .separator(), open, control] { menu.addItem(entry) }
         menu.addItem(withTitle: "Home Assistant Address…", action: #selector(configure), keyEquivalent: "")
         menu.addItem(withTitle: "Show Service Log", action: #selector(showLog), keyEquivalent: "")
         menu.addItem(.separator())
+        menu.addItem(login)
         menu.addItem(withTitle: "Quit Ground Control", action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items { entry.target = self }
         item.menu = menu
@@ -33,6 +37,44 @@ final class Monitor: NSObject, NSApplicationDelegate {
         check()
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.check() }
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshLogin()
+    }
+
+    private func refreshLogin() {
+        let state = SMAppService.mainApp.status
+        login.state = state == .enabled ? .on : .off
+        login.title = state == .requiresApproval ? "Launch at Login (Approval Required)…" : "Launch at Login"
+    }
+
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        defer { refreshLogin() }
+        do {
+            switch service.status {
+            case .enabled:
+                try service.unregister()
+            case .requiresApproval:
+                SMAppService.openSystemSettingsLoginItems()
+            default:
+                try service.register()
+                if service.status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            }
+        } catch {
+            if service.status == .requiresApproval {
+                SMAppService.openSystemSettingsLoginItems()
+            } else {
+                let alert = NSAlert(error: error)
+                alert.messageText = "Couldn’t change Launch at Login"
+                alert.informativeText = error.localizedDescription
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+            }
+        }
     }
 
     private func display(_ text: String, _ symbol: String) {
