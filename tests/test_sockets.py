@@ -453,3 +453,114 @@ async def test_a_kiosk_answering_people_ground_control_doesnt_have_is_logged_onc
     await kiosk.close()
     assert _session_text({"rejected": True, "speaker": {"name": "Ana"}}, []).startswith(
         "rejected Ana, not one of the people this kiosk answers")
+
+
+def test_what_a_kiosk_signals_is_kept_plain():
+    from ground_control.server import end_reason, kiosk_facts, kiosk_signal
+
+    # A name, the time Ground Control heard it at, and plain fields as they come.
+    assert kiosk_signal({"type": "signal", "name": "answer_end", "reason": "interrupted", "heard_ms": 1240,
+                         "loud": True, "level": 0.12345}, 3.21) == {
+        "t": 3.21, "name": "answer_end", "reason": "interrupted", "heard_ms": 1240, "loud": True, "level": 0.123}
+    # A signal this version has never heard of is kept the same way.
+    assert kiosk_signal({"name": "door_opened", "which": "  the  front one "}, 0) == {
+        "t": 0, "name": "door_opened", "which": "the front one"}
+    # The time is Ground Control's. A kiosk that learned of it late says how long ago it was.
+    assert kiosk_signal({"name": "answer_start", "t": 99, "ago_ms": 500}, 2.0) == {"t": 1.5, "name": "answer_start"}
+    assert kiosk_signal({"name": "answer_start", "ago_ms": 5000}, 2.0)["t"] == 0
+    # Anything that isn't a true or false, a number or a text is left out, and so is a field with an odd name.
+    assert kiosk_signal({"name": "x", "list": [1], "map": {"a": 1}, "none": None, "Bad Name": 1, "nan": float("nan"),
+                         "text": "y" * 900}, 1) == {"t": 1, "name": "x", "text": "y" * 500}
+    assert len(kiosk_signal({"name": "x"} | {f"f{i}": i for i in range(40)}, 1)) == 2 + 12
+    for bad in ({}, {"name": 7}, {"name": ""}, {"name": "Answer Start"}, {"name": "x" * 41}):
+        assert kiosk_signal(bad, 1) is None
+
+    assert kiosk_facts({"kiosk": {"echo_cancellation": "software", "volume": 60, "talk_over": True, "junk": [1]}}) == {
+        "echo_cancellation": "software", "volume": 60, "talk_over": True}
+    assert kiosk_facts({}) == {} and kiosk_facts({"kiosk": "loud"}) == {}
+
+    assert end_reason({"type": "end", "reason": "silence"}) == "silence"
+    assert end_reason({"type": "end"}) is None and end_reason({"reason": "It just ended"}) is None
+
+
+async def test_a_session_keeps_what_the_kiosk_signals(client, speakers, voice):
+    """What happened at the kiosk during a session is kept with it, at the
+    place in the audio where the kiosk said it. Nothing else changes."""
+    user = voice[speakers[0]]["test"]
+
+    async def run(signals: bool, text: str = "what time is it") -> dict:
+        ws = await client.ws_connect("/api/session")
+        start = {"type": "start", "token": "good", "ticket": approve(client), "device_id": "k1", "mode": "follow"}
+        if signals:
+            start["kiosk"] = {"echo_cancellation": "software", "volume": 60}
+        await ws.send_json(start)
+        sid = (await next_of(ws, "ready"))["session"]
+        if signals:
+            await ws.send_json({"type": "signal", "name": "response_start"})
+            await ws.send_json({"type": "signal", "name": "transcript", "text": text})
+        for i, c in enumerate(chunks(np.concatenate([user[:2 * SR], np.zeros(2 * SR, dtype=np.float32)]))):
+            if signals and i == 25:  # 2.0 s in
+                await ws.send_json({"type": "signal", "name": "answer_start"})
+            if signals and i == 40:  # 3.2 s in
+                await ws.send_json({"type": "signal", "name": "answer_end", "reason": "interrupted", "heard_ms": 900})
+                await ws.send_json({"type": "signal", "name": "Not A Name"})
+                await ws.send_json({"type": "something_new", "name": "ignored"})
+            await ws.send_bytes(float_to_pcm16(c))
+        await ws.send_json({"type": "end"} | ({"reason": "silence"} if signals else {}))
+        while True:
+            msg = await asyncio.wait_for(ws.receive(), 10)
+            if msg.type == WSMsgType.TEXT and msg.json()["type"] == "stats":
+                break
+            assert msg.type in (WSMsgType.TEXT, WSMsgType.BINARY), "socket ended before stats"
+        await asyncio.sleep(0.3)
+        return await (await client.get(f"/api/sessions/{sid}", headers=GOOD)).json()
+
+    plain, told = await run(False), await run(True)
+    assert told["signals"] == [{"t": 0.0, "name": "response_start"},
+                               {"t": 0.0, "name": "transcript", "text": "what time is it"}, {"t": 2.0, "name": "answer_start"},
+                               {"t": 3.2, "name": "answer_end", "reason": "interrupted", "heard_ms": 900}]
+    assert told["kiosk"] == {"echo_cancellation": "software", "volume": 60}
+    assert told["ended_by"] == "silence"
+    # A kiosk that says none of it, as an older Kiosk Satellite: a session as before.
+    assert not {"signals", "kiosk", "ended_by"} & set(plain)
+    # These signals come after the only turn, so what was heard and sent is the same.
+    assert told["released"] == plain["released"]
+    assert [e["type"] for e in told["events"]] == [e["type"] for e in plain["events"]]
+    # With audio keeping off, what was said is not kept in words either.
+    client.app[VM].sessions.keep_audio = False
+    try:
+        quiet = await run(True)
+    finally:
+        client.app[VM].sessions.keep_audio = True
+    assert [x["name"] for x in quiet["signals"]] == ["response_start", "answer_start", "answer_end"]
+
+
+async def test_a_follow_ups_signals_move_with_its_audio(client, speakers, voice):
+    user = voice[speakers[0]]["test"]
+    ticket = approve(client)
+
+    async def turn(reason: str, **start) -> str:
+        ws = await client.ws_connect("/api/session")
+        await ws.send_json({"type": "start", "token": "good", "ticket": ticket, "device_id": "k1", "mode": "follow",
+                            "kiosk": {"volume": 40 if start else 70}} | start)
+        sid = (await next_of(ws, "ready"))["session"]
+        for i, c in enumerate(chunks(np.concatenate([user[:2 * SR], np.zeros(SR, dtype=np.float32)]))):
+            if i == 10:  # 0.8 s in
+                await ws.send_json({"type": "signal", "name": "answer_start"})
+            await ws.send_bytes(float_to_pcm16(c))
+        await ws.send_json({"type": "end", "reason": reason})
+        while True:
+            msg = await asyncio.wait_for(ws.receive(), 10)
+            if msg.type == WSMsgType.TEXT and msg.json()["type"] == "stats":
+                break
+            assert msg.type in (WSMsgType.TEXT, WSMsgType.BINARY), "socket ended before stats"
+        await asyncio.sleep(0.3)
+        return sid
+
+    first = await turn("done")
+    assert await turn("silence", continues=first) == first
+    record = await (await client.get(f"/api/sessions/{first}", headers=GOOD)).json()
+    offset = record["followups"][0]
+    assert [s["t"] for s in record["signals"]] == [0.8, round(0.8 + offset, 3)]
+    # The conversation ended as its last turn did, and the kiosk is as it said first.
+    assert record["ended_by"] == "silence" and record["kiosk"] == {"volume": 70}

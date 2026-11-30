@@ -195,6 +195,15 @@ class SessionStore:
             prev["released"] = prev.get("released", []) + [[round(a + offset, 3), round(b + offset, 3)]
                                                             for a, b in record.get("released", [])]
             prev["followups"] = prev.get("followups", []) + [offset]
+            if record.get("signals"):
+                prev["signals"] = prev.get("signals", []) + [moved(s) for s in record["signals"]]
+            # How the conversation ended is how its last turn did. What the kiosk said about itself stays the first turn's.
+            if record.get("ended_by"):
+                prev["ended_by"] = record["ended_by"]
+            else:
+                prev.pop("ended_by", None)
+            if record.get("kiosk") and not prev.get("kiosk"):
+                prev["kiosk"] = record["kiosk"]
             old, new = prev.get("stats") or {}, record.get("stats") or {}
             stats = {**old, **{k: new[k] for k in ("end", "rejected", "model") if k in new}}
             for key in _SUMMED:

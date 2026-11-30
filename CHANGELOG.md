@@ -2,6 +2,15 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Added
+- **What happened at the kiosk, on a session's page.** With Kiosk Satellite 2026.11.39 or later, a voice session shows when the assistant's answer started and stopped playing, whether the user talked over it, what the assistant heard and answered, how long after the user stopped it started on its answer and why the kiosk closed the session. The stretches where the answer played are shaded on the timeline. A new **Kiosk** section shows the kind of device, its Kiosk Satellite version, its echo canceller, noise suppression and microphone gain. The device and version are shown for a kiosk of any version. None of this changes what is sent to the assistant. The words the assistant heard and answered are only kept while **Keep audio** is on. See [A Voice Session's Page](docs/sessions.md#a-voice-sessions-page).
+
+### Fixed
+- **Follow-ups in a quiet room were left out.** With Isolation on, a turn after the first is held and scored on what Isolation returns. In a quiet room Isolation has nothing to remove, and what it returned for a short follow-up such as "okay, thank you" could score just under the line the turn needed, so nothing reached the assistant. When the session has heard no other voice, the turn is now taken on the higher of that score and its own voice checks. Of 42 recent sessions, three follow-ups that were left out now go through. Of 396 older ones, none change. Sessions with a TV or a video are not affected. See [Another Voice After the First Command](docs/voice-match.md#another-voice-after-the-first-command).
+- **The end of the assistant's answer went back to the assistant.** A held turn brings along the audio from just before it started. When a follow-up came right after an answer on a kiosk where the answer comes back through the microphone, such as a Galaxy Tab S8, that audio held the answer's last half second. With Kiosk Satellite 2026.11.39 or later, which says when an answer plays, the audio in front of a turn stops where the answer ended.
+
 ## v2026.11.19 - 2026-11-29
 
 ### Fixed

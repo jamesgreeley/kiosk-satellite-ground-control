@@ -178,6 +178,29 @@ class FollowConfig:
     left out and the kiosk never hears of it: no turn starts, so the
     assistant's answer isn't stopped and no empty turn is ended."""
     judge_line: float = 0.38
+    answer_guard_s: float = 0.3
+    """With a kiosk that says when the assistant's answer plays (``signal``):
+    the audio that comes along in front of a turn never reaches back into
+    an answer or this long after its end, and a turn that starts while an
+    answer plays brings none along. 0 turns it off. On a Galaxy Tab S8,
+    where the answer comes back through the microphone, the 0.6 s in front
+    of a held turn that started 0.1 s after an answer held the answer's
+    last half second, and it went to the assistant. On the 14 real sessions
+    with the kiosk's signals, both such turns lost that stretch and the
+    other sessions stayed as they were. A kiosk that says nothing about
+    its answers is not affected."""
+    judge_quiet: str = "best"
+    """What a held turn is judged on when the session has heard no other
+    voice: ``best``, the higher of what Isolation returned for it and the
+    best of its own voice checks, ``isolated``, the first alone (as it was
+    through 2026.11.19), or ``checks``, the second alone. On 396 older
+    sessions ``best`` changed nothing and ``checks`` lost four second turns
+    that Isolation had lifted over the line (0.30 to 0.38 on their checks,
+    0.40 to 0.54 after it). On 42 newer ones ``best`` sent three turns of
+    the user that had been left out. With nothing to remove, Isolation can only take from a lone
+    voice. Three real "okay, thank you" in a quiet room had checks of 0.41,
+    0.44 and 0.30 and came back from Isolation at 0.376, 0.353 and 0.278,
+    all left out at ``judge_line``."""
     """In a session that heard no other voice, what Isolation's output for a
     later turn has to score against the user: their voiceprint or their
     voice as this session heard it, whichever is closer."""
@@ -351,6 +374,9 @@ class Follow:
         allowed = [i for i, pid in enumerate(self._ids) if self._allowed(pid)]
         self._house_rows = self._rows[allowed] if len(self._ids) else self._rows
         self._win = int(cfg.check_window_s * SR)
+        self._answers: list[tuple[int, int | None]] = []
+        """Where the assistant's answer played, in samples of the stream, as
+        the kiosk said (``signal``). An answer still playing has no end yet."""
         self._cadence = int(model.cadence_s * SR)
         # A speech frame is decided once the check centered on it is in.
         self._hold = self._win // 2 + self._cadence + int(0.1 * SR)
@@ -915,6 +941,8 @@ class Follow:
                 else:
                     pad_from = max(fs - int(cfg.pad_s * SR), self._last_other_end, self._decided_floor(),
                                    self._wake_end)
+                # Never the assistant's own answer.
+                pad_from = max(pad_from, self._after_answer(fs))
                 if pad_from < fs:
                     self._release(pad_from, fs, events)
             elif self._pending_gap:
@@ -1116,6 +1144,9 @@ class Follow:
                         score, line = score - near_["to_other"], self.cfg.judge_margin
                     else:
                         line = self.cfg.judge_line
+                        if self.cfg.judge_quiet in ("checks", "best"):
+                            step.update(isolated=round(score, 3))
+                            score = self._turn_peak if self.cfg.judge_quiet == "checks" else max(score, self._turn_peak)
                 step.update(judged=True, score=round(score, 3), line=round(line, 3))
                 if score < line:
                     self.left_out += 1
@@ -1186,6 +1217,30 @@ class Follow:
         if u is not None:
             out["raw_user"] = round(float(np.mean([u @ e for e in mine])), 3)
         return out
+
+    def signal(self, name: str) -> None:
+        """Something the kiosk says happened, at this point of the audio.
+        ``answer_start`` and ``answer_end`` are kept: where the assistant's
+        own voice played (``answer_guard_s``)."""
+        if name == "answer_start" and (not self._answers or self._answers[-1][1] is not None):
+            self._answers.append((self.n, None))
+        elif name == "answer_end" and self._answers and self._answers[-1][1] is None:
+            self._answers[-1] = (self._answers[-1][0], self.n)
+
+    def _after_answer(self, fs: int) -> int:
+        """The earliest audio that may come along in front of a turn starting
+        at sample ``fs``: none from an answer that plays at ``fs`` or ended
+        less than ``answer_guard_s`` before it, else from that long after
+        the last answer's end."""
+        guard = int(self.cfg.answer_guard_s * SR)
+        if guard <= 0:
+            return 0
+        floor = 0
+        for a, b in self._answers:
+            if a > fs:
+                break
+            floor = fs if b is None or fs < b + guard else max(floor, b + guard)
+        return floor
 
     def _session_user(self) -> np.ndarray | None:
         """The user as this session heard them: the wake word and the first

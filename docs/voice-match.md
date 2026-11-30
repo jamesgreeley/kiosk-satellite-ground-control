@@ -157,6 +157,10 @@ In a conversation, a TV or video that sounds a little like the user can pass a v
 
 A follow-up reaches the assistant about a second later than it would without this, since the turn is held to its end.
 
+When the session has heard no other voice, Isolation has nothing to remove and what it returns for the user's own follow-up can score lower than the follow-up did. The turn is then taken on the higher of the two scores, so a short "okay, thank you" in a quiet room is not left out.
+
+With Kiosk Satellite 2026.11.39 or later, the kiosk says when the assistant's answer plays. A held turn brings along the audio from just before it started, and that audio now stops where the answer ended. On a kiosk where the answer comes back through the microphone, the end of the answer no longer reaches the assistant in front of a follow-up.
+
 In 42 recorded sessions next to a video with a voice close to the user's, 29 of 31 follow-ups reached the assistant and none of the video's speech did. Without this step, 26 follow-ups and 7 stretches of the video did.
 
 While a turn is held for Isolation, a little silence is sent to keep the audio stream to Home Assistant open. This way speech-to-text that times out on a quiet stream, like Home Assistant Cloud's, still gets the command.

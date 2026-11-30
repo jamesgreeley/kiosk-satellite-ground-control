@@ -89,9 +89,79 @@ function chartKey(record, color) {
     low ? h("span", {}, h("span", { class: "pt key", style: { background: "var(--error)" } }), "Under the Other voice line: not the user and left out") : null);
 }
 
+// What a kiosk can say about itself as a session starts (the record's `kiosk`), and how each is shown.
+const FACTS = {
+  device: ["Device", "The kind of device, as Kiosk Satellite reports it.", (v) => String(v)],
+  app_version: ["Kiosk Satellite", "The version the kiosk was running.", (v) => String(v)],
+  echo_cancellation: ["Echo cancellation", "What takes the kiosk's own sound out of the microphone.", (v) => ({ gtcrn: "GTCRN", aec3: "AEC3", auto: "Automatic", off: "Off" })[v] || String(v)],
+  noise_suppression: ["Noise suppression", "Whether noise is cleaned from the microphone's audio.", (v) => (v ? "On" : "Off")],
+  gain_db: ["Microphone gain", "The fixed gain on the microphone.", (v) => `${v} dB`],
+  talk_over: ["Talk over answers", "Whether speaking over an answer interrupts it.", (v) => (v ? "On" : "Off")],
+};
+// Why a kiosk closed a session (the record's `ended_by`).
+const ENDED = {
+  done: "The turn or the answer was over.",
+  silence: "Nobody spoke for the time set in Kiosk Satellite.",
+  stopped: "It was closed at the kiosk.",
+  goodbye: "The assistant ended the conversation.",
+  timeout: "The conversation reached its length limit.",
+  closed: "The assistant's service closed the conversation.",
+  error: "Something failed at the kiosk or the assistant.",
+  lost: "The connection to Home Assistant was lost.",
+  rejected: "Ground Control turned the voice away.",
+};
+const spaced = (name) => String(name).replaceAll("_", " ");
+
+/** The stretches where the assistant's voice played on the kiosk, from its answer_start and answer_end signals. */
+function answers(record, total) {
+  const out = [];
+  let from = null;
+  for (const s of [...(record.signals || [])].sort((a, b) => a.t - b.t)) {
+    if (s.name === "answer_start" && from === null) from = s.t;
+    if (s.name === "answer_end" && from !== null) { out.push([from, s.t]); from = null; }
+  }
+  if (from !== null) out.push([from, total]);
+  return out.filter(([a, b]) => b > a);
+}
+
+/** What the kiosk said happened during the session, as steps. A signal this version doesn't know is shown as it came. */
+function signalSteps(record, total) {
+  const ends = (record.events || []).filter((e) => e.type === "turn_end").map((e) => e.t);
+  const out = [];
+  for (const s of record.signals || []) {
+    const more = Object.entries(s).filter(([k]) => k !== "t" && k !== "name").map(([k, v]) => `${spaced(k)}: ${v}`).join(", ");
+    if (s.name === "response_start") {
+      const after = ends.filter((t) => t <= s.t).pop();
+      out.push(["The assistant started on its answer", after !== undefined ? `${(s.t - after).toFixed(2)} s after the user stopped talking.` : "Before anyone had finished a turn.", s.t]);
+    } else if (s.name === "answer_start") {
+      out.push(["The assistant started talking", "The kiosk played the answer from here. Some of its sound can reach the microphone.", s.t]);
+    } else if (s.name === "answer_end") {
+      const heard = typeof s.heard_ms === "number" ? ` after ${(s.heard_ms / 1000).toFixed(1)} s of it` : "";
+      out.push(["The assistant stopped talking", s.reason === "interrupted" ? `The user talked over the answer${heard}.`
+        : s.reason === "stopped" ? "The answer was stopped." : s.reason === "finished" ? "The answer played to its end." : more || "The answer ended.", s.t]);
+    } else if (s.name === "transcript" && s.text) {
+      out.push(["What the assistant heard", `"${s.text}"`, s.t]);
+    } else if (s.name === "answer_text" && s.text) {
+      out.push(["What the assistant answered", `"${s.text}"`, s.t]);
+    } else {
+      out.push([`Kiosk: ${spaced(s.name)}`, more || "Reported by the kiosk.", s.t]);
+    }
+  }
+  if (record.ended_by) out.push(["The kiosk closed the session", ENDED[record.ended_by] || `Reason: ${spaced(record.ended_by)}.`, total]);
+  return out;
+}
+
+function kioskRows(record) {
+  return Object.entries(record.kiosk || {}).map(([key, value]) => {
+    const [title, desc, show] = FACTS[key] || [spaced(key)[0].toUpperCase() + spaced(key).slice(1), "Reported by the kiosk.", (v) => String(v)];
+    return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rt" }, title), h("div", { class: "rd" }, desc)), h("span", { class: "t" }, show(value)));
+  });
+}
+
 function steps(record) {
   // The end of the wake word first: the user's own first word can start right at it.
   const out = (record.timeline || []).filter((p) => p.kind === "wake_word").map((p) => wakeWordStep(p, record.wake?.wake_word));
+  out.push(...signalSteps(record, record.stats?.audio_s || 0));
   out.push(...(record.followups || []).map((t) => ["Follow-up", "The assistant asked something and the user answered. This part is the answer.", t]));
   for (const e of record.events || []) {
     if (e.type === "speech_start") out.push(["Speech started", "The voice check starts here.", e.t]);
@@ -312,6 +382,8 @@ export async function render({ id }) {
       ? followWave(pcm(buf), total, record.released || [], color)
       : waveform(pcm(buf), total, record.events || [], color)))).catch(() => {});
   }
+  const spoke = answers(record, total);
+  const facts = kioskRows(record);
   const marker = end && !follow ? h("div", { class: "mk", style: { left: `${(sent / total) * 100}%` } }, h("span", { class: "mklbl" }, `Stopped, ${secs(sent)}`)) : null;
 
   const who = h("select", { class: "fld", "aria-label": "Person" }, people.map((p) => h("option", { value: p.id, selected: p.id === speaker.id }, p.name)));
@@ -394,13 +466,16 @@ export async function render({ id }) {
           follow
             ? h("div", { class: "legend" },
               h("span", {}, h("i", { class: "swb", style: { background: color } }), `${speaker.name ? `${speaker.name}'s` : "The user's"} speech sent to the assistant`),
-              h("span", {}, h("i", { class: "swb", style: { background: "var(--other)", opacity: 0.45 } }), "Left out"))
+              h("span", {}, h("i", { class: "swb", style: { background: "var(--other)", opacity: 0.45 } }), "Left out"),
+              spoke.length ? h("span", {}, h("i", { class: "swb", style: { background: "var(--outline)", opacity: 0.5 } }), "The assistant talking") : null)
             : h("div", { class: "legend" },
               h("span", {}, h("i", { class: "swb", style: { background: color, opacity: 0.55 } }), "Before speech"),
               h("span", {}, h("i", { class: "swb", style: { background: color } }), speaker.name || "Speaker"),
               h("span", {}, h("i", { class: "swb", style: { background: "var(--other)" } }), "Other voice, left out"),
               h("span", {}, h("i", { class: "swb", style: { background: "var(--other)", opacity: 0.3 } }), "After the end")),
-          h("div", { style: { position: "relative", marginLeft: "30px" } }, wave, marker,
+          h("div", { style: { position: "relative", marginLeft: "30px" } },
+            spoke.map(([a, b]) => h("div", { class: "ans", style: { left: `${(a / total) * 100}%`, width: `${((b - a) / total) * 100}%` } })),
+            wave, marker,
             (record.followups || []).map((t) => h("div", { class: "mk", style: { left: `${(t / total) * 100}%` } },
               h("span", { class: "mklbl" }, "Follow-up")))),
           chart(record, total, color),
@@ -414,7 +489,8 @@ export async function render({ id }) {
               h("div", { class: "row" },
                 h("div", { class: "grow" }, h("div", { class: "rt" }, "Add to a person"), h("div", { class: "rd" }, follow ? "Only the user's speech is added. The voices that were left out are not." : "Only the speech before another voice is added.")),
                 who, h("button", { class: "btn out", onclick: add, disabled: !record.has_audio || !people.length }, "Add")))),
-          h("section", {}, section("Audio"), h("div", { class: "card" }, audioSection)))),
+          h("section", {}, section("Audio"), h("div", { class: "card" }, audioSection),
+            facts.length ? [section("Kiosk"), h("div", { class: "card" }, facts)] : null))),
     ],
     cleanup: () => audios.forEach((a) => { a.pause(); if (a.src) URL.revokeObjectURL(a.src); }),
   };

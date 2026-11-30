@@ -616,3 +616,90 @@ def test_isolation_gets_whole_half_seconds_with_no_silence_added(household, spea
     # Taking more of the audio before the turn instead also fits, when there is more.
     back, _, _ = session(isolation_fit="back")
     assert all(n >= m for (n, _), (m, _) in zip(back.calls, iso.calls))
+
+
+class Swaps:
+    """Stands in for an isolator that takes from a lone voice: another voice comes back in its place, as loud."""
+
+    def __init__(self, other: np.ndarray) -> None:
+        self.other = other
+
+    def clean(self, audio: np.ndarray, voiceprint: np.ndarray) -> np.ndarray:
+        return np.tile(self.other, int(np.ceil(len(audio) / len(self.other))))[:len(audio)].astype(np.float32)
+
+
+def test_in_a_quiet_room_a_later_turn_also_passes_on_its_own_voice_checks(household, speakers, voice, vad, embedder):
+    """With no other voice heard in the session there is nothing for
+    Isolation to remove, and what it returns for the user's own follow-up
+    can score under the line. The turn is then judged on the higher of
+    that and its own voice checks."""
+    people, _, _ = household
+    user = held_out(speakers[0])
+    s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:5 * SR]).add("quiet", silence(2.0))
+         .add("user", user[6 * SR:8 * SR]).add("quiet", silence(1.5)))
+    iso = Swaps(voice[speakers[2]]["test"][:3 * SR])
+    runs = {}
+    for mode in ("best", "isolated"):
+        f = Follow(FollowConfig(judge_quiet=mode), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
+        events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+        runs[mode] = f, of(events, "stats")[0]
+    assert FollowConfig().judge_quiet == "best"
+    f, stats = runs["best"]
+    judged = [p for p in f.timeline if p.get("judged")]
+    assert stats["turns"] == 2 and len(judged) == 1 and not judged[0].get("left_out")
+    # What came back from Isolation alone was under the line, the turn's own checks were over it.
+    assert judged[0]["isolated"] < judged[0]["line"] <= judged[0]["score"] and "to_other" not in judged[0]
+    assert s.released_from("user", f.released) > 3.5
+    # Judged on Isolation's answer alone, as before: the user's follow-up is left out.
+    f, stats = runs["isolated"]
+    assert stats["turns"] == 1 and stats["left_out"] == 1
+
+
+def test_the_audio_in_front_of_a_turn_never_holds_the_assistants_answer(household, speakers, voice, vad, embedder, isolator):
+    """A kiosk says when the assistant's answer plays. The audio a held
+    turn brings along from before its start stops at the end of the
+    answer, so the assistant never gets its own voice back."""
+    people, _, _ = household
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people)
+    guard = int(FollowConfig().answer_guard_s * SR)
+    assert guard > 0 and f._after_answer(5 * SR) == 0
+    f.n = 2 * SR
+    f.signal("answer_start")
+    f.signal("answer_start")  # said twice: one answer
+    # While it plays, a turn brings nothing along.
+    assert f._after_answer(3 * SR) == 3 * SR
+    f.n = 4 * SR
+    f.signal("answer_end")
+    f.signal("answer_end")
+    f.signal("something_else")
+    assert f._answers == [(2 * SR, 4 * SR)]
+    assert f._after_answer(4 * SR + guard // 2) == 4 * SR + guard // 2
+    assert f._after_answer(6 * SR) == 4 * SR + guard
+    assert f._after_answer(SR) == 0
+    off = Follow(FollowConfig(answer_guard_s=0), ACCURATE, embedder, vad, people)
+    off.n = SR
+    off.signal("answer_start")
+    assert off._after_answer(2 * SR) == 0
+
+    # A whole session: the command, the answer coming back through the microphone (another voice stands in
+    # for it), and the user's follow-up right as it ends.
+    user, answer = held_out(speakers[0]), voice[speakers[2]]["test"]
+    s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:5 * SR]).add("quiet", silence(1.0))
+         .add("answer", answer[:3 * SR]).add("user", user[6 * SR:8 * SR]).add("quiet", silence(1.5)))
+    a0, a1 = next((a, b) for who, a, b in s.spans if who == "answer")
+    sent = {}
+    for name, cfg in (("guarded", FollowConfig()), ("as before", FollowConfig(answer_guard_s=0))):
+        f = Follow(cfg, ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=isolator)
+        at = 0
+        for c in chunks(s.audio):
+            if at <= a0 < at + len(c):
+                f.signal("answer_start")
+            if at <= a1 < at + len(c):
+                f.signal("answer_end")
+            f.feed(c)
+            at += len(c)
+        f.finish()
+        sent[name] = s.released_from("answer", f.released), s.released_from("user", f.released)
+    # The follow-up goes out either way. Only without the guard does the end of the answer come along.
+    assert sent["guarded"][1] > 3.5 and sent["as before"][1] > 3.5
+    assert sent["guarded"][0] < 0.1 < sent["as before"][0]
