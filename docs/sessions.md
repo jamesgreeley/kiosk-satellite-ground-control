@@ -22,7 +22,7 @@ Each row shows when the session started, the kiosk, who it was, its type, the ou
 
 The top of the page shows the speaker, the outcome, the mode, who the kiosk answers and the speaker model. With Kiosk Satellite 2026.11.30 or later it also shows the wake word and its engine, whether an Assist pipeline or a realtime assistant answered and whether **Talk right after the wake word** was on. With Kiosk Satellite 2026.11.31 or later it shows how the turn started when it wasn't a wake word: **Ask Question**, **Start Conversation**, a follow-up or by hand. The two kinds of question reach a kiosk the same way. The kiosk tells them apart when Home Assistant's pipeline starts, so a session where it never started shows neither.
 
-With Kiosk Satellite 2026.11.39 or later, a session also holds what happened at the kiosk while it ran: when the assistant's answer started and stopped playing, what the assistant heard and answered and why the kiosk closed the session. None of it changes what is sent to the assistant. The words the assistant heard and answered are only kept while **Keep audio** is on.
+With Kiosk Satellite 2026.12.1 or later, a session also holds what happened at the kiosk while it ran: when the assistant's answer started and stopped playing, what the assistant heard and answered and why the kiosk closed the session. None of it changes what is sent to the assistant. The words the assistant heard and answered are only kept while **Keep audio** is on.
 
 | Section | What it shows |
 | --- | --- |
