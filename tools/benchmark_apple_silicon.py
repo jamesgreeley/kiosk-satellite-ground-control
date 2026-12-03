@@ -85,15 +85,16 @@ def cases(suite: str) -> list[tuple[str, dict[str, np.ndarray], bool, bool]]:
     return entries
 
 
-def make_options(threads: int, profile: str) -> ort.SessionOptions:
+def make_options(threads: int, profile: str | None = None) -> ort.SessionOptions:
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
     options.enable_cpu_mem_arena = False
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     options.log_severity_level = 3
-    options.enable_profiling = True
-    options.profile_file_prefix = profile
+    options.enable_profiling = profile is not None
+    if profile is not None:
+        options.profile_file_prefix = profile
     options.add_session_config_entry("session.force_spinning_stop", "1")
     return options
 
@@ -123,7 +124,7 @@ def compare(path: Path, feed: dict[str, np.ndarray], name: str, iterations: int,
     with tempfile.TemporaryDirectory(prefix="ground-control-coreml-") as tmp:
         started = time.perf_counter()
         session = ort.InferenceSession(
-            str(path), make_options(threads, str(Path(tmp) / "profile")), providers=providers
+            str(path), make_options(threads), providers=providers
         )
         startup_ms = (time.perf_counter() - started) * 1000
         outputs = session.run(None, feed)
@@ -135,13 +136,22 @@ def compare(path: Path, feed: dict[str, np.ndarray], name: str, iterations: int,
             started = time.perf_counter()
             session.run(None, feed)
             samples.append((time.perf_counter() - started) * 1000)
-        profile = session.end_profiling()
-        counts = profile_counts(profile)
+        active_providers = session.get_providers()
+        # Profiling adds per-node overhead, particularly on CPU. Keep it out
+        # of all timed iterations, just as for the fixed-shape detector.
+        del session
+        profiled = ort.InferenceSession(
+            str(path), make_options(threads, str(Path(tmp) / "profile")), providers=providers
+        )
+        profiled.run(None, feed)
+        counts = profile_counts(profiled.end_profiling())
 
     result: dict[str, object] = {
         "case": name,
         "provider": providers[0] if isinstance(providers[0], str) else providers[0][0],
         "threads": threads,
+        "active_providers": active_providers,
+        "timing_profiled": False,
         "startup_ms": round(startup_ms, 1),
         "median_ms": round(statistics.median(samples), 3),
         "p95_ms": round(float(np.percentile(samples, 95)), 3),
@@ -155,7 +165,9 @@ def compare(path: Path, feed: dict[str, np.ndarray], name: str, iterations: int,
             result["embedding_cosine"] = (round(float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12)), 7)
                                            if finite else None)
         else:
-            result["max_abs_output_delta"] = round(float(np.max(np.abs(outputs[0] - baseline[0]))), 8)
+            deltas = [float(np.max(np.abs(a - b))) for a, b in zip(outputs, baseline, strict=True)]
+            result["max_delta_per_output"] = deltas
+            result["max_abs_output_delta"] = round(max(deltas), 8)
     return result, outputs if baseline is None else None
 
 

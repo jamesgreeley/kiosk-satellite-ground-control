@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import threading
 import time
 import uuid
@@ -35,6 +36,8 @@ import numpy as np
 from PIL import Image
 
 from .engine import LEAN_CUDA, GpuThread, open_session, run_options
+
+_LOG = logging.getLogger(__name__)
 
 TEMPLATE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
                      [41.5493, 92.3655], [70.7299, 92.2041]], np.float64)
@@ -92,6 +95,8 @@ class FaceEmbedder:
             self.session, self.on_gpu, self._input = None, getattr(self._ov, "on_gpu", True), self._ov.inputs[0]
             self.on_coreml = False
             return
+        self._path, self._threads = path, threads
+        self._fallback_lock = threading.Lock()
         session_threads = coreml_threads if use_coreml and coreml_threads is not None else threads
         self.session = gpu(open_session, path, session_options(session_threads), use_cuda, LEAN_CUDA, use_coreml,
                            coreml_options)
@@ -106,7 +111,25 @@ class FaceEmbedder:
         if self._ov is not None:
             v = self._gpu(self._ov.run, {self._input: np.ascontiguousarray(x)})[0][0].astype(np.float32)
         else:
-            v = self._gpu(self.session.run, None, {self._input: x}, self._after_run)[0][0].astype(np.float32)
+            session = self.session
+            try:
+                outputs = self._gpu(session.run, None, {self._input: x}, self._after_run)
+                if "CoreMLExecutionProvider" in session.get_providers():
+                    norm = float(np.linalg.norm(outputs[0]))
+                    if not np.isfinite(norm) or norm <= 0:
+                        raise ValueError("invalid Core ML face embedding")
+            except Exception:
+                if "CoreMLExecutionProvider" not in session.get_providers():
+                    raise
+                from .vision import session_options
+
+                with self._fallback_lock:
+                    if self.session is session:
+                        _LOG.warning("Core ML face recognition failed; switching to CPU", exc_info=True)
+                        self.session = open_session(self._path, session_options(self._threads), False)
+                        self.on_coreml = False
+                outputs = self.session.run(None, {self._input: x})
+            v = outputs[0][0].astype(np.float32)
         return v / max(float(np.linalg.norm(v)), 1e-9)
 
 

@@ -20,6 +20,8 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
           test "$GITHUB_REF_NAME" = "v$version"
+      - name: Test menu service ownership
+        run: bash macos/test-menu.sh
       - name: Build native app and disk image
         run: macos/build-dmg.sh
       - name: Test the service from the mounted image

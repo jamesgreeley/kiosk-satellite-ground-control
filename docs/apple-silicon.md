@@ -1,6 +1,6 @@
 # Apple Silicon performance
 
-These measurements use native macOS on an M1 Pro. For setup, see [Run natively for Core ML](installation.md#run-natively-for-core-ml).
+The original tuning measurements use native macOS on an M1 Pro. The M4 Mac mini results are below. For setup, see [Run natively for Core ML](installation.md#run-natively-for-core-ml).
 
 ## Face detection and recognition
 
@@ -15,6 +15,28 @@ On native macOS, both SCRFD face detectors specialize their input and nine outpu
 | Accurate Face Recognition, one 112×112 crop | 56.1 ms | 3.2 ms | 17.5× faster |
 
 A repeated thread-count sweep (1, 2, 4, 8 and 16 ONNX Runtime intra-op threads) found no gain from a larger CPU pool on the Core ML paths. Light detection and recognition use one thread; Accurate recognition uses two. For the Light recognition graph, an interleaved eight-run comparison measured 0.817 ms with `CPUAndNeuralEngine` and 0.824 ms with `ALL`, so it keeps the Neural Engine-specific setting.
+
+## M4 Mac mini follow-up
+
+Model timings on an Apple M4 with macOS 27.2.1 and ONNX Runtime 1.32.0. Each range spans the medians of three runs, with 20 timed predictions per run. The live service stayed active, so other requests could contend for the same hardware. Inputs were synthetic, and timings exclude camera processing.
+
+| Model | CPU median range | Current Core ML policy | Core ML median range |
+|---|---:|---|---:|
+| Light face detection, 640×480 | 20.09–25.82 ms | CPU and Neural Engine | 2.67–2.76 ms |
+| Accurate face detection, 640×480 | 52.41–57.04 ms | CPU and Neural Engine | 4.48–6.76 ms |
+| Light face recognition | 2.29–2.68 ms | CPU and Neural Engine | 0.55–0.57 ms |
+| Accurate face recognition | 43.44–49.43 ms | CPU and Neural Engine | 2.36–2.76 ms |
+| Light gestures | 15.32–18.21 ms | All compute units | 3.77–8.20 ms |
+
+For the fixed 640×480 detectors, CPU and GPU was slower but closer to the CPU baseline on raw tensors. For example, Accurate took 10.08–14.54 ms and its largest absolute output difference was 0.0000031, compared with 0.106 for CPU and Neural Engine. Compare decoded boxes and landmarks on representative frames before using this result to choose a policy.
+
+Allowing all compute units offered no consistent improvement for recognition. For Light gestures, restricting Core ML to CPU and Neural Engine took 11.51–13.78 ms, while CPU and GPU took 3.98–4.84 ms. The existing policy stays in place pending a complete camera comparison on representative frames. Accurate recognition's lowest cosine similarity to CPU was 0.997307 with CPU and Neural Engine, and 0.999998 with CPU and GPU. Validate real match decisions, especially near the recognition threshold, before using this comparison to choose a default.
+
+```sh
+python tools/benchmark_coreml_policies.py --iterations 20 --rounds 3
+python tools/benchmark_coreml_policies.py --models scrfd_2.5g scrfd_10g --iterations 20 --rounds 3
+python tools/benchmark_coreml_policies.py --models yolov10n_gestures --iterations 20 --rounds 3
+```
 
 ## Complete camera requests
 
@@ -38,7 +60,11 @@ python -m pip install '.[apple-tuning]'
 python tools/tune_coreml_voice.py --threads 4
 ```
 
+Speaker calibration is scoped to the chip, macOS build, model, ONNX Runtime version, and thread count. Rerun the tuner after updating an older installation that used the previous profile format or after moving to another Mac or macOS build. A window that fails calibration uses CPU while the tuner continues with the remaining lengths.
+
 Use the service's thread count and optionally supply a representative mono 16 kHz, 16-bit PCM recording with `--wav`. The tuner also checks silence and seeded noise. Loading all eight Accurate windows took 15.9 s on the M1 Pro. Peak resident memory of the standalone speaker process reached 534 MiB.
+
+On the M4 Mac mini, a four-thread calibration on silence and seeded noise selected Core ML for 11 of 16 model and window combinations. Accurate selected every window from 1.5 to 4 seconds. Its 2-second window fell from 34.05 to 18.05 ms, and its 4-second window from 95.00 to 37.83 ms. Light selected 1 second and 2.5 through 4 seconds. These were separate calibration runs from the live service and used temporary profiles.
 
 ## Validation and reproduction
 
@@ -58,5 +84,7 @@ python tools/benchmark_camera.py --hands accurate --threads 4 --rounds 10 frame1
 ```
 
 For comparisons across Macs, use the same commit, JPEGs, model choices and thread count. Record the chip, macOS and ONNX Runtime versions, frame dimensions, median and p95. The camera tool measures processing on the server, from JPEG decoding through model output. Camera capture and network time are outside that interval.
+
+Model timing runs without ONNX Runtime profiling. Provider placement is collected separately. The camera test warms every frame before timing, alternates backend order, and supports `--reverse` for a repeat with the frame order reversed.
 
 The model benchmark accepts `--tune` to compare conversion formats, `--tune-compute-units` to compare compute policies, and `--profile-compute-plan` to report hardware assignments where available. Use `--suite voice --tune` for synthetic audio inference timings. For the actual speaker windows selected on your hardware, use the [speaker tuner](#speaker-recognition).

@@ -369,7 +369,7 @@ class GroundControl:
                 _LOG.info("Vision Match models loaded on %s (%s): face look %s ms, hand look %s ms, "
                           "%s ms a face recognized%s",
                           "the GPU" if self._vision.on_gpu else
-                          "Apple's Neural Engine through Core ML" if self._vision.on_coreml else "the CPU", names,
+                          "Apple Core ML" if self._vision.on_coreml else "the CPU", names,
                           ms["face"], ms["hands"], ms["recognition"],
                           ". They keep their GPU memory between looks" if self._vision.keeps_memory else "")
                 people = [p.id for p in self.people.all()]

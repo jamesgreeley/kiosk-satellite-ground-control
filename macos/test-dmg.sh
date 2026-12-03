@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-dmg=${1:?Pass the path to a built DMG}
+[[ $# -eq 1 ]] || { echo "Pass exactly one built DMG path." >&2; exit 1; }
+dmg=$1
 work=$(mktemp -d)
 mount="$work/mounted image"
 mkdir "$mount"
@@ -30,7 +31,10 @@ embedding, = model.run(None, {model.get_inputs()[0].name: crop})
 assert embedding.shape == (1, 512) and np.isfinite(embedding).all()
 PYTHON
 port=$("$python" -IB -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-HOME="$work" DATA_DIR="$work/data" MODELS_DIR="$res/models" PORT="$port" MDNS=false UPDATE_CHECK=false \
+# Do not inherit a user's HA_TOKEN, OPTIONS_FILE or backend settings.
+env -i HOME="$work" PATH=/usr/bin:/bin TMPDIR="$work" \
+    OPTIONS_FILE="$work/no-options.json" DATA_DIR="$work/data" MODELS_DIR="$res/models" \
+    PORT="$port" MDNS=false UPDATE_CHECK=false \
     "$python" -IBu -m ground_control > "$work/server.log" 2>&1 &
 pid=$!
 for ((i=0; i<90; i++)); do

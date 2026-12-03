@@ -121,3 +121,27 @@ def test_tuned_speaker_window_retries_on_cpu_if_embedding_is_invalid():
     result = model.embed(np.zeros(16000, dtype=np.float32))
     np.testing.assert_allclose(result, [0.6, 0.8])
     assert not model.on_coreml and model.calls == 1
+
+
+def test_speaker_calibration_is_scoped_to_chip_and_os(monkeypatch, tmp_path):
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"model")
+    machine = {"chip": "Apple M4", "os": "build1"}
+    monkeypatch.setattr(engine.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(engine.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(engine.platform, "mac_ver", lambda: ("27.2.1", (), "arm64"))
+    monkeypatch.setattr(engine.platform, "version", lambda: machine["os"])
+    monkeypatch.setattr(engine.subprocess, "check_output", lambda *a, **kw: machine["chip"])
+    try:
+        engine._speaker_platform.cache_clear()
+        original = engine.speaker_profile_dir(model, 4)
+        assert engine.speaker_profile_dir(model, 2) != original
+        machine["chip"] = "Apple M4 Pro"
+        engine._speaker_platform.cache_clear()
+        other_chip = engine.speaker_profile_dir(model, 4)
+        assert other_chip != original
+        machine["os"] = "build2"
+        engine._speaker_platform.cache_clear()
+        assert engine.speaker_profile_dir(model, 4) != other_chip
+    finally:
+        engine._speaker_platform.cache_clear()

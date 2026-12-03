@@ -292,6 +292,9 @@ class FaceModel:
         # one thread was consistently as fast or faster in the M1 Pro sweep.
         self._fixed = {} if use_coreml and not use_cuda else None
         self._fixed_lock = threading.Lock()
+        self._cpu_lock = threading.Lock()
+        self._cpu_session = None
+        self._threads = threads
         self._prefer_coreml_gpu = prefer_coreml_gpu
         dynamic_coreml = use_coreml and path.stem == "scrfd_2.5g"
         self._path, self._options = path, session_options(1 if dynamic_coreml else threads)
@@ -309,6 +312,28 @@ class FaceModel:
         self._others: OrderedDict[tuple[int, int], Any] = OrderedDict()
         self._hand_back = run_options(self.on_gpu)
         self._after_run = run_options(self.on_gpu and not keep_memory)
+
+    @staticmethod
+    def _check_coreml_outputs(outputs: list[np.ndarray], shape: tuple[int, int]) -> None:
+        # Some Core ML conversions predict successfully but return output sizes
+        # from another frame shape. Reject those before box decoding can fail.
+        h, w = shape
+        expected = [2 * (h // stride) * (w // stride) * width
+                    for width in (1, 4, 10) for stride in (8, 16, 32)]
+        if len(outputs) != 9 or any(output.size != size for output, size in zip(outputs, expected)):
+            raise ValueError("Core ML detector returned incompatible output sizes")
+
+    def _run_cpu(self, x: np.ndarray) -> list[np.ndarray]:
+        """Retry failed Core ML work on a CPU-only session, shared across shapes."""
+        with self._cpu_lock:
+            if self._cpu_session is None:
+                if "CoreMLExecutionProvider" not in self.session.get_providers():
+                    self._cpu_session = self.session
+                else:
+                    self._cpu_session = open_session(self._path, session_options(self._threads), False)
+            session = self._cpu_session
+        self.on_coreml = False
+        return session.run(None, {self._input: x})
 
     def _run(self, x: np.ndarray) -> list[np.ndarray]:
         """The model on a prepared frame. Runs on the GPU thread, so sessions are opened one at a time."""
@@ -331,6 +356,7 @@ class FaceModel:
                 if session is not None:
                     try:
                         result = session.run(None, {self._input: x})
+                        self._check_coreml_outputs(result, shape)
                     except Exception as err:
                         _LOG.warning("Core ML prediction failed for %s: %s", shape, err)
                         with self._fixed_lock:
@@ -338,7 +364,23 @@ class FaceModel:
                     else:
                         self.on_coreml = "CoreMLExecutionProvider" in session.get_providers()
                         return result
-            return self.session.run(None, {self._input: x})
+                # A failed specialization must not fall back to another Core ML
+                # graph: its dynamic variant may fail on the very same frame.
+                return self._run_cpu(x)
+            session = self.session
+            try:
+                result = session.run(None, {self._input: x})
+                if "CoreMLExecutionProvider" in session.get_providers():
+                    self._check_coreml_outputs(result, shape)
+            except Exception:
+                if "CoreMLExecutionProvider" not in session.get_providers():
+                    raise
+                _LOG.warning("Core ML face detection failed; switching to CPU", exc_info=True)
+                result = self._run_cpu(x)
+                self.session = self._cpu_session
+            else:
+                self.on_coreml = "CoreMLExecutionProvider" in session.get_providers()
+            return result
         shape = (x.shape[2], x.shape[3])
         if self._first is None:
             self._first = shape

@@ -28,41 +28,50 @@ def tune(path, threads, audio):
     for n in range(8000, 64001, 8000):
         target = folder / f"{n}.onnx"
         units = speaker_compute_units(n)
-        with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            candidate = Path(tmp) / target.name
-            graph, ok = onnxsim.simplify(str(path), overwrite_input_shapes={"waveform": [1, n]})
-            if not ok:
-                raise ValueError("speaker graph simplification failed")
-            onnx.save(graph, candidate)
-            session = open_session(candidate, options, False, use_coreml=True,
-                                   coreml_options={"MLComputeUnits": units})
-            rng = np.random.default_rng(42)
-            times = [[], []]
-            similarity = []
-            for i in range(22):
-                x = rng.normal(0, 0.03, (1, n)).astype(np.float32)
-                if i == 0:
-                    x.fill(0)
-                elif audio is not None and i % 2:
-                    x = np.resize(np.roll(audio, i * 4000), n)[None, :]
-                outputs = {}
-                for j in ((0, 1) if i % 2 else (1, 0)):
-                    start = time.perf_counter()
-                    outputs[j] = (cpu, session)[j].run(None, {"waveform": x})[0].ravel()
-                    if i >= 2:
-                        times[j].append((time.perf_counter() - start) * 1000)
-                a, b = outputs[0], outputs[1]
-                similarity.append(float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b))))
-            base, fast = map(statistics.median, times)
-            use = ("CoreMLExecutionProvider" in session.get_providers() and
-                   np.all(np.asarray(similarity) >= 0.999) and fast <= base * 0.9 and
-                   np.percentile(times[1], 95) <= np.percentile(times[0], 95))
-            if use:
-                os.replace(candidate, target)
-            else:
-                target.unlink(missing_ok=True)
-            print(f"{path.stem} {n / 16000:g}s CPU {base:.2f} ms Core ML {fast:.2f} ms "
-                  f"min cosine {np.min(similarity):.7f} selected {'Core ML' if use else 'CPU'}", flush=True)
+        try:
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                candidate = Path(tmp) / target.name
+                graph, ok = onnxsim.simplify(str(path), overwrite_input_shapes={"waveform": [1, n]})
+                if not ok:
+                    raise ValueError("speaker graph simplification failed")
+                onnx.save(graph, candidate)
+                session = open_session(candidate, options, False, use_coreml=True,
+                                       coreml_options={"MLComputeUnits": units})
+                rng = np.random.default_rng(42)
+                times = [[], []]
+                similarity = []
+                for i in range(22):
+                    x = rng.normal(0, 0.03, (1, n)).astype(np.float32)
+                    if i == 0:
+                        x.fill(0)
+                    elif audio is not None and i % 2:
+                        x = np.resize(np.roll(audio, i * 4000), n)[None, :]
+                    outputs = {}
+                    for j in ((0, 1) if i % 2 else (1, 0)):
+                        start = time.perf_counter()
+                        outputs[j] = (cpu, session)[j].run(None, {"waveform": x})[0].ravel()
+                        if i >= 2:
+                            times[j].append((time.perf_counter() - start) * 1000)
+                    a, b = outputs[0], outputs[1]
+                    similarity.append(float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b))))
+                base, fast = map(statistics.median, times)
+                base_p95, fast_p95 = (float(np.percentile(samples, 95)) for samples in times)
+                use = ("CoreMLExecutionProvider" in session.get_providers() and
+                       np.all(np.asarray(similarity) >= 0.999) and fast <= base * 0.9 and
+                       fast_p95 <= base_p95)
+                if use:
+                    os.replace(candidate, target)
+                else:
+                    target.unlink(missing_ok=True)
+                print(f"{path.stem} {n / 16000:g}s CPU {base:.2f} ms (p95 {base_p95:.2f}) "
+                      f"Core ML {fast:.2f} ms (p95 {fast_p95:.2f}) "
+                      f"min cosine {np.min(similarity):.7f} selected {'Core ML' if use else 'CPU'}", flush=True)
+        except Exception as err:
+            # Do not retain an older selection for a window that failed this
+            # calibration. Other successful windows remain usable.
+            target.unlink(missing_ok=True)
+            print(f"{path.stem} {n / 16000:g}s selected CPU: tuning failed: {err}", flush=True)
+
 
 
 if __name__ == "__main__":
@@ -70,6 +79,8 @@ if __name__ == "__main__":
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--wav", type=Path, help="also compare a mono 16 kHz signed 16-bit PCM sample")
     args = parser.parse_args()
+    if args.threads < 1:
+        parser.error("--threads must be positive")
     if not apple_neural_engine_available():
         parser.error("requires native Apple Silicon and Core ML")
     audio = None

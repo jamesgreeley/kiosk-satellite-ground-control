@@ -13,9 +13,11 @@ import hashlib
 import io
 import logging
 import platform
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -115,9 +117,28 @@ def _coreml_cache(path: Path) -> str:
                / ort.__version__ / digest.hexdigest())
 
 
+@lru_cache(maxsize=1)
+def _speaker_platform() -> str:
+    """Calibration is valid only for the measured chip and OS/Core ML build."""
+    hardware = platform.node()
+    if platform.system() == "Darwin":
+        try:
+            hardware = subprocess.check_output(
+                ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string", "hw.model", "hw.ncpu"],
+                text=True, stderr=subprocess.DEVNULL, timeout=2,
+            ).strip() or hardware
+        except (OSError, subprocess.SubprocessError):
+            # A restricted environment may deny sysctl. Scope its calibration
+            # to this host instead of treating every unknown chip as identical.
+            pass
+    identity = "\n".join((platform.system(), platform.machine(), platform.mac_ver()[0],
+                          platform.version(), hardware))
+    return hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
 def speaker_profile_dir(path: Path, threads: int) -> Path:
-    """Local measurements are relative to the configured CPU thread count."""
-    return Path(_coreml_cache(path)) / "speaker-v1" / f"threads-{threads}"
+    """Scope measurements to hardware, OS, model, ORT, and CPU thread count."""
+    return Path(_coreml_cache(path)) / "speaker-v2" / _speaker_platform() / f"threads-{threads}"
 
 
 def speaker_compute_units(samples: int) -> str:

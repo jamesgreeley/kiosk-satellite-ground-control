@@ -12,7 +12,7 @@ app="$volume/Ground Control.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res"
 export MACOSX_DEPLOYMENT_TARGET=14.0
-swiftc -O -target arm64-apple-macos14.0 macos/Menu.swift -o "$app/Contents/MacOS/GroundControl"
+swiftc -O -target arm64-apple-macos14.0 -module-cache-path "$work/swift-cache" macos/ServiceHealth.swift macos/Menu.swift -o "$app/Contents/MacOS/GroundControl"
 cp macos/Info.plist "$app/Contents/"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"

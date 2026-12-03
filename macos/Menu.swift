@@ -4,6 +4,10 @@ import ServiceManagement
 final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let status = NSMenuItem()
+    private let version = NSMenuItem()
+    private let address = NSMenuItem(title: "Home Assistant Address…", action: #selector(configure), keyEquivalent: "")
+    private let logs = NSMenuItem(title: "Show Bundled Service Log", action: #selector(showLog), keyEquivalent: "")
+    private let quitItem = NSMenuItem(title: "Quit Ground Control", action: #selector(quit), keyEquivalent: "q")
     private let open = NSMenuItem(title: "Open Ground Control", action: #selector(openUI), keyEquivalent: "")
     private let control = NSMenuItem(title: "Start Service", action: #selector(toggle), keyEquivalent: "")
     private let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -15,6 +19,8 @@ final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var polling = false
     private var healthy = false
     private var firstCheck = true
+    private var externalService = false
+    private var health = ServiceHealth.unavailable
     private var lastFailure: String?
     private var stopping = false
     private var haURL: String { UserDefaults.standard.string(forKey: "HomeAssistantURL") ?? "http://homeassistant.local:8123" }
@@ -24,12 +30,11 @@ final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         status.isEnabled = false
-        for entry in [status, .separator(), open, control] { menu.addItem(entry) }
-        menu.addItem(withTitle: "Home Assistant Address…", action: #selector(configure), keyEquivalent: "")
-        menu.addItem(withTitle: "Show Service Log", action: #selector(showLog), keyEquivalent: "")
+        version.isEnabled = false
+        for entry in [status, version, .separator(), open, control, address, logs] { menu.addItem(entry) }
         menu.addItem(.separator())
         menu.addItem(login)
-        menu.addItem(withTitle: "Quit Ground Control", action: #selector(quit), keyEquivalent: "q")
+        menu.addItem(quitItem)
         for entry in menu.items { entry.target = self }
         item.menu = menu
         display("Checking service…", "circle.dotted")
@@ -41,6 +46,7 @@ final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         refreshLogin()
+        refresh()
     }
 
     private func refreshLogin() {
@@ -85,21 +91,28 @@ final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         open.isEnabled = healthy
     }
 
-    private func check() {
+    private func check(startIfAbsent: Bool = false) {
         guard !polling else { return }
         polling = true
+        refresh()
         let request = URLRequest(url: base.appendingPathComponent("health"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
-        URLSession.shared.dataTask(with: request) { data, response, _ in
-            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = (response as? HTTPURLResponse)?.statusCode == 200 &&
-                json?["ok"] as? Bool == true && json?["version"] is String
+        let checkedChild = child
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            let result = ServiceHealth(data: data, response: response, error: error)
             DispatchQueue.main.async {
                 self.polling = false
-                self.healthy = ok
-                if self.firstCheck {
-                    self.firstCheck = false
-                    if !ok { self.start() }
+                // Discard a reply from a process that exited during the request.
+                // Otherwise its last healthy reply could look like an external service.
+                guard self.child === checkedChild else { self.check(); return }
+                self.health = result
+                self.healthy = result.version != nil
+                if self.healthy && self.child == nil { self.externalService = true }
+                let requestedStart = self.firstCheck || startIfAbsent
+                self.firstCheck = false
+                // A slow or unhealthy service must never be mistaken for a free port.
+                if requestedStart && result.mayStartBundled(externalService: self.externalService) {
+                    self.start()
                 }
                 self.refresh()
             }
@@ -107,16 +120,27 @@ final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refresh() {
-        control.title = child == nil ? "Start Service" : "Stop Service"
-        control.isEnabled = !stopping && (child != nil || !healthy)
+        control.title = externalService ? "Managed Externally" : (child == nil ? "Start Service" : "Stop Service")
+        control.isEnabled = !externalService && !stopping && (child != nil || (!polling && health == .absent))
+        control.toolTip = externalService ? "Manage this service from the installation that started it." : nil
+        address.isEnabled = !externalService
+        address.toolTip = externalService ? "This setting applies only to the bundled service." : nil
+        logs.isEnabled = !externalService && FileManager.default.fileExists(atPath: log.path)
+        logs.toolTip = externalService ? "The external installation manages its own logs." : nil
+        quitItem.title = child == nil ? "Quit Ground Control" : "Quit and Stop Service"
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+        version.title = health.version.map { "Service \($0) · App \(appVersion)" } ?? "App \(appVersion)"
         if stopping { display("Stopping…", "clock") }
-        else if healthy { display(child == nil ? "Running (external service)" : "Running", "checkmark.circle.fill") }
+        else if healthy { display(externalService ? "Running — external service" : "Running", "checkmark.circle.fill") }
         else if child != nil { display("Waiting for service…", "clock") }
+        else if externalService { display("External service unavailable", "exclamationmark.circle") }
+        else if firstCheck { display("Checking service…", "circle.dotted") }
+        else if health == .unavailable { display("Service not responding", "exclamationmark.circle") }
         else { display(lastFailure ?? "Stopped", "stop.circle") }
     }
 
     private func start() {
-        guard child == nil, let resources = Bundle.main.resourceURL else { return }
+        guard !externalService, child == nil, let resources = Bundle.main.resourceURL else { return }
         let process = Process()
         process.executableURL = resources.appendingPathComponent("runtime/bin/python3.12")
         process.arguments = ["-IBu", "-m", "ground_control"]
@@ -159,7 +183,7 @@ final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stopping = true
             if process.isRunning { process.terminate() }
             refresh()
-        } else if !healthy { start() }
+        } else if !healthy { check(startIfAbsent: true) }
     }
 
     @objc private func configure() {
@@ -190,7 +214,12 @@ final class Monitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-let app = NSApplication.shared
-let monitor = Monitor()
-app.delegate = monitor
-app.run()
+@main
+struct GroundControlMenu {
+    static func main() {
+        let app = NSApplication.shared
+        let monitor = Monitor()
+        app.delegate = monitor
+        app.run()
+    }
+}
