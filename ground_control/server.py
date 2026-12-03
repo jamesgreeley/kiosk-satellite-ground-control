@@ -14,6 +14,8 @@ import base64
 import html
 import json
 import logging
+import math
+import re
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -434,6 +436,108 @@ def wake_details(start: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+SIGNAL_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+MAX_SIGNALS = 200
+"""The most signals kept with one session."""
+MAX_FIELDS = 12
+"""The most fields kept with one signal, and the most facts in a start."""
+MAX_TEXT = 500
+"""The most characters kept of one text."""
+
+
+def _plain(value: Any) -> bool | int | float | str | None:
+    """A true or false, a number or a short text as a kiosk may send it, else None."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value if abs(value) < 1 << 53 else None
+    if isinstance(value, float):
+        return round(value, 3) if math.isfinite(value) else None
+    if isinstance(value, str) and value.strip():
+        return " ".join(value.split())[:MAX_TEXT]
+    return None
+
+
+def _fields(told: dict[str, Any], skip: tuple[str, ...] = ()) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in told.items():
+        if len(out) >= MAX_FIELDS:
+            break
+        if not isinstance(key, str) or key in skip or not SIGNAL_NAME.fullmatch(key):
+            continue
+        plain = _plain(value)
+        if plain is not None:
+            out[key] = plain
+    return out
+
+
+def kiosk_facts(start: dict[str, Any]) -> dict[str, Any]:
+    """What a kiosk says about itself as a session starts, in the start's
+    ``kiosk`` object. All of it is optional and kept as it comes: lowercase
+    names, each with a true or false, a number or a short text. A kiosk can
+    add a fact without anything changing here. Kiosk Satellite sends:
+
+    - ``echo_cancellation``: what takes the kiosk's own sound out of the
+      microphone: ``gtcrn``, ``aec3``, ``auto`` (not settled on one yet) or ``off``.
+    - ``noise_suppression``: whether the microphone's audio is cleaned of noise.
+    - ``gain_db``: the fixed gain on the microphone.
+    - ``talk_over``: speaking over an answer interrupts it (a realtime assistant).
+
+    Ground Control adds what the kiosk's own connection already told it,
+    for a kiosk of any version: ``device`` (the kind of device) and
+    ``app_version`` (the Kiosk Satellite it runs).
+    """
+    facts = start.get("kiosk")
+    return _fields(facts) if isinstance(facts, dict) else {}
+
+
+def kiosk_signal(told: dict[str, Any], heard_s: float) -> dict[str, Any] | None:
+    """One ``signal`` message from a kiosk during a session: something that
+    happened there which the audio alone doesn't say. ``name`` says what,
+    and any other field is kept as it comes (see ``kiosk_facts``). None for
+    a message with no usable name.
+
+    The time is Ground Control's own: how much of the session's audio had
+    arrived when the message did. Audio and messages share one socket, so
+    that is where it happened in the audio, to a chunk. A kiosk that only
+    learns of something late says how long ago it was in ``ago_ms``.
+
+    Kiosk Satellite sends:
+
+    - ``answer_start``: the assistant's voice starts playing on the kiosk.
+    - ``answer_end``: it stopped. ``reason`` is ``finished``, ``interrupted``
+      (the user talked over it, with ``heard_ms`` of it played) or ``stopped``.
+    - ``response_start``: the assistant started working on its answer.
+    - ``transcript``: what the assistant's speech to text heard, in ``text``.
+    - ``answer_text``: what the assistant answered, in ``text``.
+
+    Nothing here changes what Ground Control sends to the assistant. The
+    signals are kept with the session and shown on its page. The ones with
+    a ``text`` are only kept while sessions keep their audio: with that
+    off, what was said is not kept in words either.
+    """
+    name = told.get("name")
+    if not isinstance(name, str) or not SIGNAL_NAME.fullmatch(name):
+        return None
+    ago = told.get("ago_ms")
+    if isinstance(ago, (int, float)) and not isinstance(ago, bool) and 0 < ago <= 10000:
+        heard_s = max(0.0, heard_s - ago / 1000)
+    return {"t": round(heard_s, 3), "name": name, **_fields(told, skip=("type", "name", "t", "ago_ms"))}
+
+
+def end_reason(told: dict[str, Any]) -> str | None:
+    """Why the kiosk closed the session, from its ``end`` message: a
+    lowercase name. Kiosk Satellite sends ``done`` (the turn or the answer
+    was over), ``silence`` (nobody spoke for the time set there),
+    ``goodbye`` (the assistant ended the conversation), ``stopped`` (closed
+    at the kiosk), ``timeout`` (the conversation's length limit),
+    ``rejected`` (Ground Control turned the voice away), ``closed`` (the
+    assistant's service closed it), ``lost`` (Home Assistant went away) or
+    ``error``."""
+    reason = told.get("reason")
+    return reason if isinstance(reason, str) and SIGNAL_NAME.fullmatch(reason) else None
+
+
 async def session_ws(request: web.Request) -> web.WebSocketResponse:
     vm = request.app[VM]
     ws, start = await _kiosk_start(request)
@@ -448,6 +552,11 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
         return ws
     people = tuple(people) if policy == "people" else ()
     wake = wake_details(start)
+    facts = kiosk_facts(start)
+    signals: list[dict[str, Any]] = []
+    ended_by: str | None = None
+    heard = 0
+    """Samples of the session's audio that have arrived."""
     if mode == "follow":
         anchor = None
         if isinstance(start.get("anchor"), str):
@@ -473,7 +582,7 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
         session = await vm.run(vm.new_follow, policy, anchor, people, speaker, isolation, wake if first else None,
                                asked, face, align)
     else:
-        session = vm.new_session(mode=mode, policy=policy, people=people, learn=start.get("learn"))
+        session = vm.new_session(mode=mode, policy=policy, people=people)
     device_id = start.get("device_id")
     # A follow-up in a conversation joins the session of its first turn.
     joins = start.get("continues") if mode == "follow" else None
@@ -529,17 +638,29 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
                        f"{len(anchor) / 16000:.1f} s" if anchor is not None else "none")
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
+                heard += len(msg.data) // 2
                 await send(await vm.run(session.feed, pcm16_to_float(msg.data)))
                 live_scores()
             elif msg.type == WSMsgType.TEXT:
                 told = json.loads(msg.data)
+                if not isinstance(told, dict):
+                    continue
                 kind = told.get("type")
                 if kind == "turn" and mode != "follow":
                     await send(session.new_turn())
                 elif kind == "interaction" and told.get("interaction") in INTERACTIONS:
                     # Which kind of question it was, now that the kiosk knows.
                     wake["interaction"] = told["interaction"]
+                elif kind == "signal":
+                    signal = kiosk_signal(told, heard / 16000)
+                    if signal is not None and len(signals) < MAX_SIGNALS:
+                        signals.append(signal)
+                        if mode == "follow":
+                            session.signal(signal["name"])
+                        _LOG.debug("session %s: the kiosk says %s", sid, _signal_text(signal))
+                        vm.hub.publish({**signal, "type": "signal", "session": sid, "device_id": device_id})
                 elif kind == "end":
+                    ended_by = end_reason(told)
                     break
             else:
                 break
@@ -552,7 +673,8 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
             kiosk.in_session = False
         await send(await vm.run(session.finish))
         stats = next((e for e in kept if e["type"] == "stats"), {})
-        _LOG.info("session %s from %s ended: %s", sid, who, _session_text(stats, kept))
+        _LOG.info("session %s from %s ended: %s%s", sid, who, _session_text(stats, kept),
+                  f", closed by the kiosk: {ended_by.replace('_', ' ')}" if ended_by else "")
         record = {"id": sid, "started": started, "device_id": device_id,
                   "device_name": kiosk.name if kiosk else None, "mode": mode, "policy": policy, "people": list(people),
                   "model": vm.model.key, "threshold": vm.model.threshold,
@@ -561,6 +683,18 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
                   "stats": stats}
         if wake:
             record["wake"] = wake
+        # What the kiosk's own connection said about it, whatever its version.
+        known = {k: v for k, v in (("device", kiosk.model if kiosk else ""), ("app_version", kiosk.version if kiosk else ""))
+                 if v}
+        if facts or known:
+            record["kiosk"] = {**known, **facts}
+        if not vm.sessions.keep_audio:
+            # What was said is not kept in words where it is not kept in sound.
+            signals = [s for s in signals if "text" not in s]
+        if signals:
+            record["signals"] = signals
+        if ended_by:
+            record["ended_by"] = ended_by
         if mode == "follow":
             # What went to the assistant, in seconds of what the kiosk sent.
             record["released"] = [[round(a / 16000, 3), round(b / 16000, 3)] for a, b in session.released]
@@ -1440,6 +1574,12 @@ def _wake_text(wake: dict[str, Any]) -> str:
     return "".join(f", {p}" for p in parts)
 
 
+def _signal_text(signal: dict[str, Any]) -> str:
+    """A kiosk's signal in a few words, for the log."""
+    more = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in signal.items() if k not in ("t", "name"))
+    return f"{signal['name'].replace('_', ' ')} at {signal['t']} s{f' ({more})' if more else ''}"
+
+
 def _session_text(stats: dict[str, Any], events: list[dict[str, Any]]) -> str:
     """How a session went, in one line: who, why it ended and how much audio."""
     speaker = stats.get("speaker") or {}
@@ -1460,6 +1600,12 @@ def _session_text(stats: dict[str, Any], events: list[dict[str, Any]]) -> str:
         parts.append(f"{stats['turns']} turns, {stats.get('released_s', 0)} s to the assistant")
     if stats.get("dropped_s"):
         parts.append(f"{stats['dropped_s']} s of other voices left out")
+    if stats.get("left_out"):
+        n = stats["left_out"]
+        parts.append(f"{n} stretch{'es' if n != 1 else ''} of another voice held and left out")
+    if stats.get("kept_out"):
+        n = stats["kept_out"]
+        parts.append(f"another voice kept from starting a turn {n} time{'s' if n != 1 else ''}")
     if stats.get("isolation_skipped"):
         n = stats["isolation_skipped"]
         parts.append(f"Isolation not used for {n} turn{'s' if n != 1 else ''}, which it returned as near silence")

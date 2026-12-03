@@ -303,6 +303,7 @@ tbody tr:hover td { background: var(--s2); }
 .pt.key { position: static; transform: none; display: inline-block; }
 .pt.who.key { transform: rotate(45deg); width: 10px; height: 10px; }
 .yl { position: absolute; left: -30px; font-size: 12px; color: var(--muted); transform: translateY(50%); }
+.ans { position: absolute; top: -8px; bottom: -8px; background: var(--outline); opacity: 0.22; border-radius: 4px; pointer-events: none; }
 .mk { position: absolute; top: -8px; bottom: -8px; border-left: 1.5px solid var(--text); }
 .mklbl { position: absolute; top: -22px; font-size: 12px; font-weight: 600; white-space: nowrap; padding-left: 6px; }
 /* Vision session */

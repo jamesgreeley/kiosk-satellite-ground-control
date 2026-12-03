@@ -2,6 +2,30 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## v2026.12.1 - 2026-12-02
+
+### Added
+- **What happened at the kiosk, on a session's page.** With Kiosk Satellite 2026.12.1 or later, a voice session shows when the assistant's answer started and stopped playing, whether the user talked over it, what the assistant heard and answered, how long after the user stopped it started on its answer and why the kiosk closed the session. The stretches where the answer played are shaded on the timeline. A new **Kiosk** section shows the kind of device, its Kiosk Satellite version, its echo canceller, noise suppression and microphone gain. The device and version are shown for a kiosk of any version. None of this changes what is sent to the assistant. The words the assistant heard and answered are only kept while **Keep audio** is on. See [A Voice Session's Page](docs/sessions.md#a-voice-sessions-page).
+
+### Fixed
+- **Follow-ups in a quiet room were left out.** With Isolation on, a turn after the first is held and scored on what Isolation returns. In a quiet room Isolation has nothing to remove, and what it returned for a short follow-up such as "okay, thank you" could score just under the line the turn needed, so nothing reached the assistant. When the session has heard no other voice, the turn is now taken on the higher of that score and its own voice checks. Of 42 recent sessions, three follow-ups that were left out now go through. Of 396 older ones, none change. Sessions with a TV or a video are not affected. See [Another Voice After the First Command](docs/voice-match.md#another-voice-after-the-first-command).
+- **The end of the assistant's answer went back to the assistant.** A held turn brings along the audio from just before it started. When a follow-up came right after an answer on a kiosk where the answer comes back through the microphone, such as a Galaxy Tab S8, that audio held the answer's last half second. With Kiosk Satellite 2026.12.1 or later, which says when an answer plays, the audio in front of a turn stops where the answer ended.
+
+## v2026.11.19 - 2026-11-29
+
+### Fixed
+- **Short commands returned with other voices still in them.** Before Isolation runs, the audio was filled up with silence to a whole half second. With that silence at its end, Isolation returned short commands untouched far more often, other voices included. The audio now starts up to half a second later so its length fits and no silence is added. The command itself is never cut. Of 186 recorded first commands with another voice in their pauses, 70 now come back clean with the user's voice kept and 17 untouched. Before, 36 and 49. Isolation also runs on a little less audio. A command of about a second said over another voice is still the hardest case and often keeps some of that voice. See [Isolation](docs/voice-match.md#isolation).
+
+## v2026.11.18 - 2026-11-28
+
+### Changed
+- **Learn from commands is removed.** Ground Control no longer adds commands to a person's voice on its own. A command carries whatever plays in the room under it. A voiceprint made from commands heard next to a video took the video's voice for the user's. A voice is now only made from audio you chose to add: an enrollment or a session's speech added with **Use this voice**. The **Learn from commands** switch under **Settings > Voice Match**, the `LEARN` option and the app's `learn` option are gone. If a kiosk in a new room doesn't recognize someone well, enroll once more on that kiosk.
+- **Commands learned so far are deleted on the first start.** The commands that earlier versions added to voices are removed and the voiceprints of the people they were added to are built again from their enrollments alone. Enrollments and speech added with **Use this voice** are kept. The log says how many voices this changed.
+
+### Fixed
+- **A video's speech answered as a follow-up.** In a conversation next to a TV or video with a voice a little like the user's, a stretch of its speech could pass a voice check after the first command and reach the assistant as a turn of its own. With Isolation on, every turn after the first is now held until it ends, cleaned by Isolation and scored on what comes back. The user's turn goes to the assistant cleaned. Another voice's turn is left out and the kiosk is never told about it, so the assistant is not interrupted. Such a session shows **Another voice left out** under **Steps**. In 42 recorded sessions next to such a video, 29 of 31 follow-ups reached the assistant and none of the video's speech did. Before, 26 follow-ups and 7 stretches of the video did. A follow-up reaches the assistant about a second later than before. See [Another Voice After the First Command](docs/voice-match.md#another-voice-after-the-first-command).
+- **A command turned away before it was said.** A kiosk that answers chosen people turned a voice away once 2 seconds of speech after the wake word had named nobody. With a TV playing, those 2 seconds could be the TV's, heard while the user waited for a realtime assistant's ready chime. When the wake word came close to one of those people, the voice is now only turned away at the end of the command or after 6 seconds of speech. With Isolation on, a command that still names nobody is run through Isolation with that person's voiceprint and scored on what comes back. Five recorded commands that were turned away next to a video score 0.54 to 0.62 this way and 0.31 to 0.50 as the kiosk heard them. See [Recognition](docs/voice-match.md#recognition).
+
 ## v2026.11.17 - 2026-11-26
 
 ### Added

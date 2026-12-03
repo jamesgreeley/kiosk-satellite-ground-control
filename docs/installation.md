@@ -44,12 +44,11 @@ These options are on the app's **Configuration** tab:
 | --- | --- | --- |
 | Speaker model | auto | `auto` picks Accurate on an x86 CPU with more than 4 cores or an Apple M-series chip. It picks Light on other ARM CPUs and smaller CPUs. Use `accurate` or `light` to set it. See [Speaker Models](voice-match.md#speaker-models). |
 | Threads | 0 | Threads per check. `0` uses half the CPUs with a maximum of 4. |
-| Learn from commands | on | Adds confident commands to each person's voiceprint so it stays accurate through colds and room changes. |
 | Days to keep sessions | 7 | How long saved sessions stay on the Sessions page. Set it from 1 to 90 days. |
 | Keep session audio | on | Keeps each session's audio, so it can be played back or added to a person. |
 | mDNS address | empty | Optional. See [Kiosks on Another Network](kiosks.md#kiosks-on-another-network). |
 
-You can also change the speaker model, learning and session keeping in the app's [Settings](settings.md). Those settings then take precedence over these options. The Vision Match models have no option here. Choose them in the app under **Settings > Vision Match**.
+You can also change the speaker model and session keeping in the app's [Settings](settings.md). Those settings then take precedence over these options. The Vision Match models have no option here. Choose them in the app under **Settings > Vision Match**.
 
 ### Files and Backups
 
@@ -228,6 +227,8 @@ Choose **Launch at Login** in the menu to start the menu app when you sign in. I
 
 The app keeps its data and service log in `~/Library/Application Support/Ground Control`. An existing native installation using that directory shares the same data. Quit the old service before switching. For updates, quit the app and replace it in Applications with the new build.
 
+When upgrading from `2026.11.17` or older, back up that data folder before starting the new app. The first start removes speech learned automatically from past commands and rebuilds affected voiceprints. Voice enrollments and samples added with **Use this voice** are kept.
+
 **Build the DMG yourself.** From the repository root on Apple Silicon, with Xcode Command Line Tools and `uv` installed, run `bash macos/test-menu.sh`, then `macos/build-dmg.sh`. Pass the single DMG path printed by the build to `macos/test-dmg.sh`. The smoke test uses a temporary data directory and a separate port. The build needs internet access. GitHub Actions runs both steps on pushes to the Apple Silicon branch and main, on version tags, and on manual builds. Private repositories retain the tested DMG as an Actions artifact. On a public fork, builds run the same tests. A maintainer with permission to distribute the bundled software and models can enable downloads by setting the repository Actions variable `PUBLISH_MACOS_DMG` to `true`.
 
 **Install from source for benchmarks and optional speaker tuning.** Use an M-series Mac and a native arm64 Python 3.12 installation. From Terminal, clone the Apple Silicon branch of this fork and install from the repository root.
@@ -291,7 +292,6 @@ Set `HA_TOKEN` to a long-lived access token to open the web app without logging 
 | `HA_TOKEN` | none | A long-lived Home Assistant access token. The web app opens without logging in for anyone who can reach the port. See [Skip the Login](#skip-the-login). |
 | `MODEL` | `auto` | The speaker model: `accurate`, `light` or `auto`. `auto` picks Accurate on an NVIDIA GPU, an Apple M-series chip or an x86 CPU with more than 4 cores and Light otherwise. The Vision Match models are chosen in the app under **Settings > Vision Match**. |
 | `THREADS` | half the CPUs, 1 to 4 | Threads per check. |
-| `LEARN` | `true` | Fold confident commands into each person's voiceprint. |
 | `KEEP_DAYS` | `7` | Days saved sessions are kept. |
 | `KEEP_AUDIO` | `true` | Keep each session's audio. |
 | `PORT` | `10900` | The port for kiosks and the web app. |

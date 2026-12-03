@@ -22,11 +22,14 @@ Each row shows when the session started, the kiosk, who it was, its type, the ou
 
 The top of the page shows the speaker, the outcome, the mode, who the kiosk answers and the speaker model. With Kiosk Satellite 2026.11.30 or later it also shows the wake word and its engine, whether an Assist pipeline or a realtime assistant answered and whether **Talk right after the wake word** was on. With Kiosk Satellite 2026.11.31 or later it shows how the turn started when it wasn't a wake word: **Ask Question**, **Start Conversation**, a follow-up or by hand. The two kinds of question reach a kiosk the same way. The kiosk tells them apart when Home Assistant's pipeline starts, so a session where it never started shows neither.
 
+With Kiosk Satellite 2026.12.1 or later, a session also holds what happened at the kiosk while it ran: when the assistant's answer started and stopped playing, what the assistant heard and answered and why the kiosk closed the session. None of it changes what is sent to the assistant. The words the assistant heard and answered are only kept while **Keep audio** is on.
+
 | Section | What it shows |
 | --- | --- |
-| Timeline | The waveform of the session colored by who was talking, the voice scores over time against the thresholds and where speech started and stopped. With Trimming, it marks the parts sent to the assistant and the other voices left out. |
-| Steps | Each step in order: the wake word and who said it, where the wake word ended when its end was left out, the user starting to talk, each recognition, other voices, Isolation and why the session ended. **Result** sums it up with the number of checks, the CPU time and how long Isolation took. |
+| Timeline | The waveform of the session colored by who was talking, the voice scores over time against the thresholds and where speech started and stopped. With Trimming, it marks the parts sent to the assistant and the other voices left out. When the kiosk says so, the stretches where the assistant's answer played are shaded. |
+| Steps | Each step in order: the wake word and who said it, where the wake word ended when its end was left out, the user starting to talk, each recognition, other voices, Isolation and why the session ended. When the kiosk says so, the steps also show what the assistant heard and answered, how long after the user stopped it started on its answer, when the answer started and stopped playing and why the kiosk closed the session. **Result** sums it up with the number of checks, the CPU time and how long Isolation took. |
 | Audio | The audio as heard by the kiosk's microphone, the audio sent to the assistant and the wake word. |
+| Kiosk | The kind of device, its Kiosk Satellite version and how its microphone was set up: the echo canceller, noise suppression and gain. |
 | Use this voice | Adds the user's speech from this session to a person. |
 
 ### Use This Voice
